@@ -27,6 +27,12 @@ namespace GammaRamp
         {
             Click("Undo", Undo);
             Click("Redo", Redo);
+            Click("Keep", () => { if (edits.Pending?.Caution == true) SaveLive(true); });
+            Click("Restore", () =>
+            {
+                if (edits.Pending?.Caution == true) CancelLive(false);
+                else { FinishEdits(); Restore(false); }
+            });
             editor.Edited += Edited;
             editor.Switching += FinishEdits;
             editor.Configured += () =>
@@ -50,12 +56,14 @@ namespace GammaRamp
             Find<TextBlock>("Mode").Text = !safe ? "PAUSED" : caution ? "PREVIEW" : "LIVE";
             Find<Button>("Undo").IsEnabled = safe && edits.CanUndo(KeyId);
             Find<Button>("Redo").IsEnabled = safe && edits.CanRedo(KeyId);
-            var apply = Find<Button>("Apply");
-            apply.Content = caution ? "Keep changes" : "Check display";
-            apply.ToolTip = caution ? "Save this stronger adjustment" : "Read the driver and compare it to the sliders";
-            apply.IsEnabled = safe && (!caution || lastInput.ElapsedMilliseconds >= 650);
+            var keep = Find<Button>("Keep");
+            keep.Visibility = caution ? Visibility.Visible : Visibility.Collapsed;
+            keep.IsEnabled = safe && caution && lastInput.ElapsedMilliseconds >= 650;
+            Find<CheckBox>("SignIn").Visibility = caution ? Visibility.Collapsed : Visibility.Visible;
             var restore = Find<Button>("Restore");
             restore.Content = caution ? "Revert" : "Restore original";
+            restore.Visibility = caution || editor.Active != null ? Visibility.Visible : Visibility.Collapsed;
+            restore.Margin = new Thickness(caution ? 0 : 18,0,0,0);
             restore.IsEnabled = safe && (caution || editor.Active != null);
             restore.ToolTip = caution ? "Cancel this adjustment (Esc)" : "Restore the colors from before GammaRamp";
             foreach (var name in new[] { "SaveAs", "More", "SettingsButton", "Refresh" })
@@ -116,7 +124,7 @@ namespace GammaRamp
                 {
                     var left = 15 - (int)lastInput.Elapsed.TotalSeconds;
                     if (left <= 0) { CancelLive(false); return; }
-                    Find<Button>("Apply").IsEnabled = lastInput.ElapsedMilliseconds >= 650;
+                    Find<Button>("Keep").IsEnabled = lastInput.ElapsedMilliseconds >= 650;
                     if (left != lastSecond)
                     {
                         lastSecond = left;

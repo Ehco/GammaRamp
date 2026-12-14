@@ -20,8 +20,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyCompany("GammaRamp contributors")]
 [assembly: AssemblyProduct("GammaRamp")]
 [assembly: AssemblyCopyright("© 2026 Ehco and GammaRamp contributors")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace GammaRamp
@@ -47,6 +47,15 @@ namespace GammaRamp
 
         static string Executable => Assembly.GetExecutingAssembly().Location;
         static string StartupCommand => "\"" + Executable + "\" --tray";
+        readonly Func<string> readStartup = () => Registry.GetValue(@"HKEY_CURRENT_USER\" + StartupKey,StartupName,null) as string;
+        readonly Action<string> writeStartup = command =>
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(StartupKey))
+            {
+                if (command == null) key.DeleteValue(StartupName,false);
+                else key.SetValue(StartupName,command,RegistryValueKind.String);
+            }
+        };
         T Find<T>(string name) where T : class => editor.Find<T>(name);
         bool Overlay => Find<Grid>("Overlay").Visibility == Visibility.Visible;
 
@@ -61,7 +70,8 @@ namespace GammaRamp
         {
             bool created, firstLive;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\GammaRamp.Desktop.Open.2", out created))
-            using (var liveMarker = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\GammaRamp.Desktop.Live.1", out firstLive))
+            using (var liveMarker = new EventWaitHandle(false, EventResetMode.ManualReset,
+                @"Local\GammaRamp.Desktop.Live." + Assembly.GetExecutingAssembly().GetName().Version, out firstLive))
             {
                 if (!created)
                 {
@@ -127,12 +137,7 @@ namespace GammaRamp
             Click("Save", Save);
             Click("More", Menu);
             Click("Refresh", () => { FinishEdits(); Amd.Close(); Nvidia.Close(); Refresh(); guard.Reset(); Recover(false); });
-            Click("Apply", () => { if (edits.Pending?.Caution == true) SaveLive(true); else { FinishEdits(); CheckDisplay(); } });
-            Click("Restore", () =>
-            {
-                if (edits.Pending?.Caution == true) CancelLive(false);
-                else { FinishEdits(); Restore(false); }
-            });
+            ConnectStartup();
             tray = MakeTray();
             recovery.Tick += (s,e) => Recover(false);
             settle.Tick += (s,e) => { settle.Stop(); Recover(false); };
@@ -295,13 +300,13 @@ namespace GammaRamp
             editor.Populate(list, editor.Display?.Key);
         }
 
-        void Recover(bool manual)
+        void Recover(bool manual, List<Display> current = null)
         {
             if (edits.Busy || closing || Overlay) return;
             if (!manual && settings.Active.Count == 0 && !window.IsVisible && pendingRestore.Count == 0) return;
             try
             {
-                var displays = Displays.List();
+                var displays = current ?? Displays.List();
                 if (Signature(displays) != topology)
                 {
                     Amd.Close(); Nvidia.Close();
@@ -362,8 +367,37 @@ namespace GammaRamp
             catch (Exception e) { Status("Display check failed. " + e.Message, true); }
         }
 
-        static bool StartsWithWindows() => string.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\" + StartupKey,
-            StartupName,null) as string, StartupCommand, StringComparison.OrdinalIgnoreCase);
+        bool StartsWithWindows() => string.Equals(readStartup(), StartupCommand, StringComparison.OrdinalIgnoreCase);
+
+        void SetStartup(bool enabled)
+        {
+            if (enabled != StartsWithWindows()) writeStartup(enabled ? StartupCommand : null);
+            bool registered = StartsWithWindows();
+            Find<CheckBox>("SignIn").IsChecked = registered;
+            Find<CheckBox>("Startup").IsChecked = registered;
+            if (registered != enabled) throw new IOException("Windows did not save the sign-in setting.");
+        }
+
+        void ConnectStartup()
+        {
+            var toggle = Find<CheckBox>("SignIn");
+            Run(() => toggle.IsChecked = StartsWithWindows());
+            toggle.Click += (s,e) =>
+            {
+                bool enable = toggle.IsChecked == true;
+                try
+                {
+                    SetStartup(enable);
+                    Status(enable ? "Saved monitor settings will be restored at Windows sign-in." :
+                        "Start at sign-in is off. Saved profiles stay on this PC.");
+                }
+                catch (Exception ex)
+                {
+                    toggle.IsChecked = !enable;
+                    Status("Could not change sign-in settings. " + ex.Message, true);
+                }
+            };
+        }
 
         void Dialog(bool prefs)
         {
@@ -375,7 +409,7 @@ namespace GammaRamp
             Find<Grid>("Overlay").Visibility = Visibility.Visible;
             if (prefs)
             {
-                Find<CheckBox>("Startup").IsChecked = StartsWithWindows();
+                Find<CheckBox>("Startup").IsChecked = Find<CheckBox>("SignIn").IsChecked = StartsWithWindows();
                 Find<CheckBox>("Watch").IsChecked = settings.Guard;
                 Find<CheckBox>("Tray").IsChecked = settings.ToTray;
                 Find<Button>("Done").Focus();
@@ -393,21 +427,19 @@ namespace GammaRamp
         void Preferences()
         {
             bool start = Find<CheckBox>("Startup").IsChecked == true;
+            bool oldStart = StartsWithWindows();
             bool oldWatch = settings.Guard, oldTray = settings.ToTray;
             settings.Guard = Find<CheckBox>("Watch").IsChecked == true;
             settings.ToTray = Find<CheckBox>("Tray").IsChecked == true;
             try
             {
+                SetStartup(start);
                 store.Save(settings);
-                using (var key = Registry.CurrentUser.CreateSubKey(StartupKey))
-                {
-                    if (start) key.SetValue(StartupName,StartupCommand,RegistryValueKind.String);
-                    else key.DeleteValue(StartupName,false);
-                }
             }
             catch
             {
                 settings.Guard = oldWatch; settings.ToTray = oldTray;
+                if (start != oldStart) SetStartup(oldStart);
                 throw;
             }
             guard.Reset();
@@ -432,7 +464,7 @@ namespace GammaRamp
             else settings.Profiles.Add(entry);
             SaveLibrary(prior,entry);
             Dismiss();
-            Status("Saved “" + entry.Name + "”. Apply to use it on this display.");
+            Status("Saved “" + entry.Name + "” in your profile library.");
         }
 
         void SaveLibrary(List<Named> prior, Named selected)
@@ -445,13 +477,20 @@ namespace GammaRamp
         void Menu()
         {
             FinishEdits();
+            OptionsMenu().IsOpen = true;
+        }
+
+        ContextMenu OptionsMenu()
+        {
             var menu = new ContextMenu { PlacementTarget = Find<Button>("More"),
                 Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            Add(menu, "Check display", CheckDisplay, editor.Display?.IsSafe == true && !edits.Busy);
+            menu.Items.Add(new Separator());
             Add(menu, "Import profile or v1 scheme…", Import);
             Add(menu, "Export current sliders…", Export);
             menu.Items.Add(new Separator());
             Add(menu, "Delete saved profile…", Delete, editor.Selected != null);
-            menu.IsOpen = true;
+            return menu;
         }
 
         void Add(ContextMenu menu, string name, Action action, bool enabled = true)

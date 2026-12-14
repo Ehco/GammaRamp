@@ -246,7 +246,7 @@
           <StackPanel Grid.Column="2">
             <TextBlock Text="Profile" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,6"/>
             <DockPanel>
-              <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Name="More" Content="&#xE712;" Margin="4,0,0,0" ToolTip="Import, export or delete" AutomationProperties.Name="Profile options"/>
+              <Button DockPanel.Dock="Right" Style="{StaticResource Icon}" Name="More" Content="&#xE712;" Margin="4,0,0,0" ToolTip="Check display, import, export or delete" AutomationProperties.Name="Display and profile options"/>
               <Button DockPanel.Dock="Right" Name="SaveAs" Content="Save as" Margin="8,0,0,0"/>
               <ComboBox Name="Profiles" AutomationProperties.Name="Profile"/>
             </DockPanel>
@@ -300,8 +300,29 @@
       </ScrollViewer>
       <DockPanel Grid.Row="2" Margin="24,0,23,0">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
-          <Button Name="Restore" Content="Restore original" Margin="0,0,10,0" ToolTip="Restore your display to its state before the first confirmed change"/>
-          <Button Name="Apply" Style="{StaticResource Primary}" Content="Check display" ToolTip="Compare the driver's reported colors with these sliders without writing"/>
+          <CheckBox Name="SignIn" Content="Restore at sign-in" Margin="0" Cursor="Hand" FontSize="13"
+                    VerticalAlignment="Center" ToolTip="Start GammaRamp in the tray and restore saved monitor settings when you sign in to Windows.">
+            <CheckBox.Template>
+              <ControlTemplate TargetType="CheckBox">
+                <StackPanel Orientation="Horizontal" Background="Transparent" Height="36">
+                  <Border Name="Rail" Background="#383F4C" Height="18" Width="33" CornerRadius="9" Padding="3">
+                    <Ellipse Name="Dot" Width="12" Fill="#DAE1EB" HorizontalAlignment="Left"/>
+                  </Border>
+                  <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="Rail" Property="Background" Value="{StaticResource Accent}"/>
+                    <Setter TargetName="Dot" Property="Fill" Value="#12342E"/>
+                    <Setter TargetName="Dot" Property="HorizontalAlignment" Value="Right"/>
+                  </Trigger>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Rail" Property="Opacity" Value="0.83"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </CheckBox.Template>
+          </CheckBox>
+          <Button Name="Restore" Content="Restore original" Margin="18,0,0,0" ToolTip="Restore your display to its state before the first confirmed change"/>
+          <Button Name="Keep" Visibility="Collapsed" Margin="10,0,0,0" Style="{StaticResource Primary}" Content="Keep changes" ToolTip="Save this stronger adjustment"/>
         </StackPanel>
         <Ellipse Name="Indicator" DockPanel.Dock="Left" Width="7" Height="7" Fill="{StaticResource Accent}" Margin="0,0,10,0"/>
         <StackPanel VerticalAlignment="Center">
@@ -317,13 +338,13 @@
               <TextBlock Name="DialogTitle" Style="{StaticResource Heading}" FontSize="19"/>
             </DockPanel>
             <StackPanel Name="Prefs">
-              <CheckBox Name="Startup" Content="  Start in the tray when I sign in"/>
-              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Restore confirmed settings after a restart."/>
+              <CheckBox Name="Startup" Content="  Restore at sign-in"/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Start in the tray and restore each monitor's saved settings when you sign in to Windows."/>
               <CheckBox Name="Watch" Content="  Restore profiles after display resets"/>
               <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Check for resets, sleep and reconnects while running. Two matching readings are required before correction. Repeated resets pause protection."/>
               <CheckBox Name="Tray" Content="  Keep running when I close the window"/>
               <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,18,0,14" Padding="0,12,0,0">
-                <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="GammaRamp 1.1   ·   MIT license&#x0a;Live adjustments save automatically. Strong changes have a 15-second safety timer. Ctrl+Alt+Shift+F11 restores the selected display's original settings while the app runs.&#x0a;&#x0a;Profiles are in %AppData%\GammaRamp\Desktop."/>
+                <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="GammaRamp 1.1.1   ·   MIT license&#x0a;Live adjustments save automatically. Strong changes have a 15-second safety timer. Ctrl+Alt+Shift+F11 restores the selected display's original settings while the app runs.&#x0a;&#x0a;Profiles are in %AppData%\GammaRamp\Desktop."/>
               </Border>
               <DockPanel>
                 <Button DockPanel.Dock="Left" Name="Quit" Content="Quit" Style="{StaticResource Plain}"/>

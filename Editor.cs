@@ -241,8 +241,6 @@ namespace GammaRamp
             Value = initial.Copy();
             channel = -1; original = false;
             Library();
-            Find<Button>("Restore").IsEnabled = d?.IsSafe == true && Active != null;
-            Find<Button>("Apply").IsEnabled = d?.IsSafe == true;
             notify(d == null ? "Connect a display and refresh." : d.Block ??
                 "Move a slider to adjust this display.",
                 d == null || !d.IsSafe);

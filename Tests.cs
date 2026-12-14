@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using System.Linq;
 using System.IO;
 using System.Windows;
@@ -13,20 +15,26 @@ namespace GammaRamp
     // bindings, gesture handlers and history code. No real monitor is touched.
     internal sealed partial class App
     {
-        App(Engine fake, Store temporary)
+        App(Engine fake, Store temporary, Func<string> readRegistration, Action<string> writeRegistration)
         {
             window = CreateWindow();
-            settings = new Settings { Guard = false };
+            settings = File.Exists(temporary.FileName) ? temporary.Load() : new Settings { Guard = false };
+            readStartup = readRegistration;
+            writeStartup = writeRegistration;
             store = temporary;
             engine = fake;
             editor = new Editor(window,settings,Status);
             edits = new LiveEdits(engine,settings,store.Save);
             ConnectLiveControls();
+            ConnectStartup();
         }
 
-        internal static void CheckEditor(Engine fake, Store temporary, Action<bool,string> check)
+        internal static void CheckEditor(Engine fake, Engine rebooted, Store temporary, Action<bool,string> check)
         {
-            var app = new App(fake,temporary);
+            string registration = null;
+            Func<string> read = () => registration;
+            Action<string> write = command => registration = command;
+            var app = new App(fake,temporary,read,write);
             var ui = app.editor;
             ui.Populate(new System.Collections.Generic.List<Display> {
                 new Display { Key = "A", Model = "Test", Adapter = "Simulated", Device = "test", Vendor = "Test" }
@@ -34,11 +42,41 @@ namespace GammaRamp
             var rows = ui.Find<Panel>("ToneRows");
             var gamma = (Slider)((Grid)rows.Children[2]).Children[1];
             var brightness = (Slider)((Grid)rows.Children[0]).Children[1];
+            var signIn = ui.Find<CheckBox>("SignIn");
+            var keep = ui.Find<Button>("Keep");
+            check(signIn.IsChecked == false && signIn.Visibility == Visibility.Visible && keep.Visibility == Visibility.Collapsed,
+                "ordinary editing shows optional sign-in and no confirmation button");
+            signIn.IsChecked = true;
+            signIn.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            check(registration == "\"" + Assembly.GetExecutingAssembly().Location + "\" --tray" &&
+                ui.Find<CheckBox>("Startup").IsChecked == true, "sign-in switch requests the quoted executable in tray mode");
             gamma.Value = 115;
             app.PumpLive();
             check(app.edits.Busy && fake.Inspect("A").State.Ramp[128] == 35990, "WPF slider to live output");
+            check(keep.Visibility == Visibility.Collapsed, "ordinary sliders stay live without an Apply step");
             app.FinishEdits();
             check(temporary.Load().Active["A"].Profile.Values.RGB[0].Gamma == 115, "WPF live edit survives reload");
+            var menuCheck = app.OptionsMenu().Items.OfType<MenuItem>().Single(m => (string)m.Header == "Check display");
+            menuCheck.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            check(ui.Find<TextBlock>("Status").Text.StartsWith("Verified") && !app.edits.Busy,
+                "display verification is available in the options menu");
+            var restarted = new App(rebooted,temporary,read,write);
+            var connected = new List<Display> {
+                new Display { Key = "A", Vendor = "AMD", Device = "new ordinal", Model = "Test" }
+            };
+            restarted.topology = Signature(connected);
+            restarted.editor.Populate(connected,null,rebooted.Inspect("A").Controls);
+            check(restarted.Find<CheckBox>("SignIn").IsChecked == true && rebooted.Inspect("A").State.Ramp[128] == 32896,
+                "new session starts with the saved sign-in preference and a reset display");
+            restarted.Recover(true,connected);
+            check(rebooted.Inspect("A").State.Ramp[128] == 35990 && !restarted.settings.Guard,
+                "sign-in reapplies saved gamma after restart even when periodic recovery is off");
+            restarted.Dialog(true);
+            restarted.Find<CheckBox>("Startup").IsChecked = false;
+            restarted.Preferences();
+            check(registration == null && restarted.Find<CheckBox>("SignIn").IsChecked == false && temporary.Load().Active.Count == 1,
+                "Preferences disables the sign-in switch without deleting saved profiles");
+            restarted.editor.Paint();
             check(app.HistoryShortcut(Key.Z,ModifierKeys.Control,false) && gamma.Value == 100 &&
                 fake.Inspect("A").State.Ramp[128] == 32896, "Ctrl+Z restores screen and control");
             check(app.HistoryShortcut(Key.Y,ModifierKeys.Control,false) && gamma.Value == 115 &&
@@ -55,10 +93,12 @@ namespace GammaRamp
             ui.Find<Button>("Redo").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             check(gamma.Value == 128 && brightness.Value == 56, "redo button replays the most recent slider");
             gamma.Value = 180; app.PumpLive();
-            check(app.edits.Pending.Caution && (string)ui.Find<Button>("Apply").Content == "Keep changes",
+            check(app.edits.Pending.Caution && keep.Visibility == Visibility.Visible && signIn.Visibility == Visibility.Collapsed &&
+                (string)keep.Content == "Keep changes" && (string)ui.Find<Button>("Restore").Content == "Revert",
                 "strong slider changes activate the WPF safety timer");
-            app.CancelLive(false);
-            check(gamma.Value == 128 && app.edits.Pending == null, "timer cancellation updates controls");
+            ui.Find<Button>("Restore").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(gamma.Value == 128 && app.edits.Pending == null && keep.Visibility == Visibility.Collapsed &&
+                signIn.Visibility == Visibility.Visible, "revert returns to live mode and removes confirmation");
             app.Restore(true);
             check(!temporary.Load().Active.Any() && gamma.Value == 100 && brightness.Value == 50 &&
                 fake.Inspect("A").State.Ramp.SequenceEqual(new Tune().Ramp()), "emergency restore clears automatic reapplication");
@@ -361,7 +401,7 @@ namespace GammaRamp
             foreach (var path in Directory.GetFiles(dir)) File.Delete(path);
             LiveTests();
             var testStore = new Store(dir);
-            App.CheckEditor(new Engine(new Fake().Read),testStore,Check);
+            App.CheckEditor(new Engine(new Fake().Read),new Engine(new Fake().Read),testStore,Check);
             foreach (var path in Directory.GetFiles(dir)) File.Delete(path);
             Directory.Delete(dir);
             Console.WriteLine(passed + " checks passed. No display writes.");

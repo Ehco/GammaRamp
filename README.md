@@ -10,9 +10,9 @@
 
 1. Put `GammaRamp.exe` in a folder you plan to keep. Run it from there. No installer, service or admin rights are needed.
 2. Select your monitor. Adjust all three channels together or choose red, green or blue. Drag a slider or type an exact number and press **Enter**. Double-click a slider to reset that control.
-3. Choose **Check display** to compare the driver's reported values with the sliders. A verified ordinary adjustment is saved automatically when you finish editing.
+3. Ordinary changes save automatically as you finish editing. Choose **… → Check display** to compare the driver's reported values with the sliders.
 4. Choose **Save as** to make a reusable named preset. Selecting a preset applies it to the selected monitor. The **…** menu imports and exports JSON profiles.
-5. If you want settings restored after a restart, open the gear and enable **Start in the tray when I sign in**. This is off by default.
+5. Turn on **Restore at sign-in** in the bottom bar or Preferences. GammaRamp will start in the tray and reapply each display's saved settings when you sign in to Windows. This option is off by default. Your profiles stay saved either way.
 
 Runs on x64 Windows 10 or 11 with .NET Framework 4.8 and a compatible SDR display driver. The single-file release is unsigned. You can build it from source below.
 
@@ -58,7 +58,7 @@ The preview image and curve help compare settings. Actual output depends on the 
 
 Windows can [reset or silently reject gamma ramps](https://learn.microsoft.com/windows/win32/api/wingdi/nf-wingdi-setdevicegammaramp). HDR and Advanced Color outputs are excluded. Other calibration tools, games or driver utilities can also change the output. A successful readback confirms what the driver reports. It cannot measure light from the panel or rule out a short flicker.
 
-1. Choose **Check display** after finishing an adjustment. This reads the driver. The status line reports a match, a neutral ramp or a different curve.
+1. Open **… → Check display** after finishing an adjustment. This reads the driver. The status line reports a match, a neutral ramp or a different curve.
 2. Open Preferences and turn off **Restore profiles after display resets** to compare behavior with recovery disabled.
 3. With recovery on, the app checks every 20 seconds and after display, resume and unlock events. It skips recovery during live edits. A mismatch must persist across two readings before an automatic correction. Two corrections or failed attempts in 90 seconds pause that monitor. Use the refresh button after resolving the conflict.
 4. If you use another calibration utility, avoid having both programs restore the same display. The tray's **Reapply confirmed profiles** command explicitly reapplies saved settings immediately.
