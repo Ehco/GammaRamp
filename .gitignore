@@ -1,0 +1,15 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+*.tmp
+*.bak
+*.damaged-*
+settings.json
+scheme.json
+schemes/
+*.exe
+*.zip
+*.bundle
