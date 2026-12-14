@@ -3,11 +3,72 @@ using System.Linq;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace GammaRamp
 {
+    // The application and this test build share the actual editor, WPF
+    // bindings, gesture handlers and history code. No real monitor is touched.
+    internal sealed partial class App
+    {
+        App(Engine fake, Store temporary)
+        {
+            window = CreateWindow();
+            settings = new Settings { Guard = false };
+            store = temporary;
+            engine = fake;
+            editor = new Editor(window,settings,Status);
+            edits = new LiveEdits(engine,settings,store.Save);
+            ConnectLiveControls();
+        }
+
+        internal static void CheckEditor(Engine fake, Store temporary, Action<bool,string> check)
+        {
+            var app = new App(fake,temporary);
+            var ui = app.editor;
+            ui.Populate(new System.Collections.Generic.List<Display> {
+                new Display { Key = "A", Model = "Test", Adapter = "Simulated", Device = "test", Vendor = "Test" }
+            }, null, fake.Inspect("A").Controls);
+            var rows = ui.Find<Panel>("ToneRows");
+            var gamma = (Slider)((Grid)rows.Children[2]).Children[1];
+            var brightness = (Slider)((Grid)rows.Children[0]).Children[1];
+            gamma.Value = 115;
+            app.PumpLive();
+            check(app.edits.Busy && fake.Inspect("A").State.Ramp[128] == 35990, "WPF slider to live output");
+            app.FinishEdits();
+            check(temporary.Load().Active["A"].Profile.Values.RGB[0].Gamma == 115, "WPF live edit survives reload");
+            check(app.HistoryShortcut(Key.Z,ModifierKeys.Control,false) && gamma.Value == 100 &&
+                fake.Inspect("A").State.Ramp[128] == 32896, "Ctrl+Z restores screen and control");
+            check(app.HistoryShortcut(Key.Y,ModifierKeys.Control,false) && gamma.Value == 115 &&
+                fake.Inspect("A").State.Ramp[128] == 35990, "Ctrl+Y restores screen and control");
+            app.Dialog(false);
+            check(!app.HistoryShortcut(Key.Z,ModifierKeys.Control,false), "profile name input keeps native undo");
+            app.Dismiss();
+            gamma.Value = 128;
+            brightness.Value = 56;
+            app.PumpLive();
+            app.FinishEdits();
+            ui.Find<Button>("Undo").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(gamma.Value == 128 && brightness.Value == 50, "rapid changes to different sliders undo separately");
+            ui.Find<Button>("Redo").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            check(gamma.Value == 128 && brightness.Value == 56, "redo button replays the most recent slider");
+            gamma.Value = 180; app.PumpLive();
+            check(app.edits.Pending.Caution && (string)ui.Find<Button>("Apply").Content == "Keep changes",
+                "strong slider changes activate the WPF safety timer");
+            app.CancelLive(false);
+            check(gamma.Value == 128 && app.edits.Pending == null, "timer cancellation updates controls");
+            app.Restore(true);
+            check(!temporary.Load().Active.Any() && gamma.Value == 100 && brightness.Value == 50 &&
+                fake.Inspect("A").State.Ramp.SequenceEqual(new Tune().Ramp()), "emergency restore clears automatic reapplication");
+            app.liveTimer.Stop();
+            app.recovery.Stop();
+            app.settle.Stop();
+            ui.Paint();
+        }
+    }
+
     internal static class Tests
     {
         static string Describe(ControlRange r)
@@ -104,6 +165,90 @@ namespace GammaRamp
                     SetRamp = lut => { Writes++; if (!Ignore) Lut = lut; return true; }
                 };
             }
+        }
+
+        static Named Setting(int gamma, string label = "Custom")
+        {
+            var setting = new Named { Name = label, Values = new Tune() };
+            foreach (var channel in setting.Values.RGB) channel.Gamma = gamma;
+            return setting;
+        }
+
+        static void LiveTests()
+        {
+            var a = new Fake();
+            var b = new Fake();
+            var fake = new Engine(k => (k == "A" ? a : b).Read("A"));
+            var settings = new Settings();
+            int saves = 0;
+            var edits = new LiveEdits(fake,settings,s => { s.Validate(); saves++; });
+            var neutral = Setting(100);
+            var first = Setting(115);
+            var second = Setting(125);
+            var strong = Setting(180);
+            edits.Queue("A",1,neutral,Setting(108));
+            edits.Queue("A",1,neutral,Setting(110));
+            edits.Flush();
+            Check(a.Writes == 1 && a.Lut.SequenceEqual(Setting(110).Values.Ramp()) && saves == 0,
+                "live movement coalesces rapid edits and only writes the latest value");
+            edits.Queue("A",1,neutral,first);
+            edits.Flush(); edits.Confirm(false);
+            Check(a.Writes == 2 && saves == 1 && settings.Active["A"].Profile.Values.Same(first.Values), "one drag makes one save");
+            edits.Undo("A");
+            Check(a.Lut.SequenceEqual(neutral.Values.Ramp()) && !edits.CanUndo("A") && edits.CanRedo("A") && !settings.Active.ContainsKey("A"),
+                "undo restores the starting LUT and removes a first assignment");
+            edits.Redo("A"); edits.Confirm(false);
+            Check(a.Lut.SequenceEqual(first.Values.Ramp()) && !edits.CanRedo("A"), "redo restores the whole drag");
+            edits.Queue("B",2,neutral,second); edits.Confirm(false);
+            edits.Undo("A");
+            Check(b.Lut.SequenceEqual(second.Values.Ramp()) && settings.Active.ContainsKey("B") && !settings.Active.ContainsKey("A"),
+                "one display's undo leaves the other display alone");
+            edits.Queue("A",3,neutral,second); edits.Confirm(false);
+            Check(!edits.CanRedo("A"), "new edit invalidates a redo branch");
+            edits.Queue("A",4,second,strong);
+            edits.Flush();
+            Check(edits.Pending.Caution && !LiveEdits.NeedsConfirmation(first.Values) && LiveEdits.NeedsConfirmation(Setting(170).Values),
+                "1.15 saves automatically and 1.70 or higher requires explicit confirmation");
+            Fails(() => edits.Confirm(false), "strong previews cannot be committed by an idle timer");
+            edits.Cancel(false);
+            Check(a.Lut.SequenceEqual(second.Values.Ramp()) && settings.Active["A"].Profile.Values.Same(second.Values), "timer rollback leaves the previous save intact");
+            edits.Queue("A",5,second,first); edits.Flush();
+            edits.Undo("A"); edits.Flush();
+            Check(a.Lut.SequenceEqual(second.Values.Ramp()) && edits.CanRedo("A"), "undo during a live gesture stops queued writes");
+            edits.Redo("A"); edits.Confirm(false);
+            Check(a.Lut.SequenceEqual(first.Values.Ramp()), "redo after an interrupted gesture");
+            edits.Queue("A",6,first,strong); edits.Confirm(true);
+            edits.Undo("A"); edits.Redo("A");
+            Check(edits.Pending.Caution && settings.Active["A"].Profile.Values.Same(first.Values), "redo of a strong profile restores its safety timer");
+            edits.Cancel(false);
+            var fullDisk = new LiveEdits(fake,settings,s => { throw new IOException("Simulated full disk"); });
+            fullDisk.Queue("A",7,first,second);
+            Fails(() => fullDisk.Confirm(false), "failed persistence reported");
+            fullDisk.Cancel(false);
+            Check(a.Lut.SequenceEqual(first.Values.Ramp()) && settings.Active["A"].Profile.Values.Same(first.Values),
+                "failed persistence rolls the desktop and settings back together");
+            var before = a.Writes;
+            var sat = first.Values.Copy(); sat.Vibrance = 68;
+            fake.Apply("A",sat);
+            Check(a.Writes == before+1 && a.Sat == 136, "saturation does not cause a redundant gamma write");
+            var guard = new Guard();
+            var now = DateTime.UtcNow;
+            var target = first.Values;
+            before = a.Writes;
+            var delayed = fake.Apply("A",target,true,s => guard.ConfirmMismatch("A",s,now));
+            Check(delayed.Deferred && before == a.Writes, "first unexplained mismatch is read-only");
+            a.Sat = 134;
+            delayed = fake.Apply("A",target,true,s => guard.ConfirmMismatch("A",s,now.AddSeconds(3)));
+            Check(delayed.Deferred && before == a.Writes, "different second reading restarts the stability check");
+            var corrected = fake.Apply("A",target,true,s => guard.ConfirmMismatch("A",s,now.AddSeconds(6)));
+            Check(corrected.Changed && a.Writes == before+1 && a.Sat == 100, "two matching readings permit one correction");
+            guard.Record("A",now.AddSeconds(6)); guard.Record("A",now.AddSeconds(28));
+            Check(guard.Paused("A") && !guard.Paused("B"), "two recent corrections pause recovery, preventing repeated flicker");
+            var other = new Fake();
+            other.Lut = Setting(120).Values.Ramp();
+            var calibrated = new LiveEdits(new Engine(other.Read),new Settings(),s => s.Validate());
+            calibrated.Queue("A",1,neutral,first); calibrated.Confirm(false); calibrated.Undo("A");
+            Check(other.Lut.SequenceEqual(Setting(120).Values.Ramp()), "undo restores the exact starting calibration");
         }
 
         static void Test()
@@ -214,6 +359,10 @@ namespace GammaRamp
             store.Load();
             Fails(() => store.Save(recovered), "two corrupt settings files are never replaced");
             foreach (var path in Directory.GetFiles(dir)) File.Delete(path);
+            LiveTests();
+            var testStore = new Store(dir);
+            App.CheckEditor(new Engine(new Fake().Read),testStore,Check);
+            foreach (var path in Directory.GetFiles(dir)) File.Delete(path);
             Directory.Delete(dir);
             Console.WriteLine(passed + " checks passed. No display writes.");
         }
@@ -226,13 +375,16 @@ namespace GammaRamp
             var sample = new Tune { Vibrance = 63 };
             foreach (var c in sample.RGB) { c.Gamma = 134; c.Brightness = 52; c.Contrast = 55; }
             data.Profiles.Add(new Named { Name = "Evening", Values = sample });
+            data.Active["demo"] = new Assignment { Profile = data.Profiles[0], Original = new Snapshot { Ramp = new Tune().Ramp() } };
             var ui = new Editor(w, data, (msg,warning) => ((TextBlock)w.FindName("Status")).Text = msg);
             ui.Populate(new System.Collections.Generic.List<Display> {
                 new Display { Model = "Studio Display", Vendor = "NVIDIA", Adapter = "NVIDIA GeForce RTX", Key = "demo",
                     Device = @"\\.\DISPLAY1", Size = "2560 × 1440", Primary = true }
             }, null, new Controls { Info = "NVAPI", Saturation = new ControlRange(50,0,100,50,1,null),
                 Hue = new ControlRange(0,0,359,0,1,null) });
-            ui.Profiles.SelectedIndex = 2;
+            ui.Find<Button>("Undo").IsEnabled = true;
+            ui.Find<Button>("Restore").IsEnabled = true;
+            ui.Find<TextBlock>("Status").Text = "Verified   ·   Gamma 1.34   ·   Saved";
             ui.Paint();
             var frame = (FrameworkElement)w.Content;
             int width = (int)w.Width, height = (int)w.Height;

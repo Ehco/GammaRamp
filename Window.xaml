@@ -214,6 +214,9 @@
       <Border BorderBrush="#282C33" BorderThickness="0,0,0,1">
         <DockPanel Margin="23,0,12,0">
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+            <Button Name="Undo" Style="{StaticResource Icon}" ToolTip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo" Content="&#xE7A7;" IsEnabled="False"/>
+            <Button Name="Redo" Style="{StaticResource Icon}" ToolTip="Redo (Ctrl+Y)" AutomationProperties.Name="Redo" Content="&#xE7A6;" IsEnabled="False"/>
+            <Border Width="1" Background="#343941" Height="16" Margin="10,0"/>
             <Button Name="SettingsButton" Style="{StaticResource Icon}" ToolTip="Preferences" AutomationProperties.Name="Preferences" Content="&#xE713;"/>
             <Border Width="1" Background="#343941" Height="16" Margin="10,0"/>
             <Button Name="Minimize" Style="{StaticResource Icon}" ToolTip="Minimize" AutomationProperties.Name="Minimize" FontSize="12" Content="&#xE921;"/>
@@ -222,6 +225,9 @@
           <StackPanel Orientation="Horizontal">
             <Image Name="Logo" Height="26" Width="26"/>
             <TextBlock Text="GammaRamp" FontWeight="SemiBold" FontSize="18" VerticalAlignment="Center" Margin="10,0,0,1"/>
+            <Border Background="#1B3531" CornerRadius="5" Margin="13,0,0,0" VerticalAlignment="Center" Padding="8,3">
+              <TextBlock Name="Mode" Text="LIVE" Foreground="{StaticResource Accent}" FontSize="11" FontWeight="SemiBold"/>
+            </Border>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -253,7 +259,7 @@
                 <RowDefinition Height="*"/><RowDefinition Height="1"/><RowDefinition Height="45"/><RowDefinition Height="0.67*"/>
               </Grid.RowDefinitions>
               <DockPanel>
-                <Button Name="Neutral" DockPanel.Dock="Right" Style="{StaticResource Plain}" Content="Reset sliders" ToolTip="Load neutral values into the editor"/>
+                <Button Name="Neutral" DockPanel.Dock="Right" Style="{StaticResource Plain}" Content="Reset sliders" ToolTip="Apply neutral values to this display"/>
                 <TextBlock Text="Tone" Style="{StaticResource Heading}"/>
               </DockPanel>
               <Border Grid.Row="1" Background="#101318" CornerRadius="8" Height="36" Padding="3">
@@ -295,10 +301,13 @@
       <DockPanel Grid.Row="2" Margin="24,0,23,0">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
           <Button Name="Restore" Content="Restore original" Margin="0,0,10,0" ToolTip="Restore your display to its state before the first confirmed change"/>
-          <Button Name="Apply" Style="{StaticResource Primary}" Content="Apply" ToolTip="Try the profile for 15 seconds"/>
+          <Button Name="Apply" Style="{StaticResource Primary}" Content="Check display" ToolTip="Compare the driver's reported colors with these sliders without writing"/>
         </StackPanel>
         <Ellipse Name="Indicator" DockPanel.Dock="Left" Width="7" Height="7" Fill="{StaticResource Accent}" Margin="0,0,10,0"/>
-        <TextBlock Name="Status" TextWrapping="Wrap" Foreground="#C3CBD4" FontSize="13" VerticalAlignment="Center" MaxHeight="60"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Name="Status" TextWrapping="Wrap" Foreground="#DCE3EA" FontSize="13" MaxHeight="36"/>
+          <TextBlock Name="Shortcuts" Style="{StaticResource Small}" Margin="0,3,0,0" Text="Ctrl+Z undo    ·    Ctrl+Y redo    ·    Ctrl+Alt+Shift+F11 emergency restore"/>
+        </StackPanel>
       </DockPanel>
       <Grid Name="Overlay" Grid.RowSpan="3" Background="#B0000000" Visibility="Collapsed" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Border Style="{StaticResource Card}" Width="422" VerticalAlignment="Center" Padding="24" Background="#1F232A" KeyboardNavigation.TabNavigation="Cycle">
@@ -311,10 +320,10 @@
               <CheckBox Name="Startup" Content="  Start in the tray when I sign in"/>
               <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Restore confirmed settings after a restart."/>
               <CheckBox Name="Watch" Content="  Restore profiles after display resets"/>
-              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Check for driver resets, sleep and reconnects while running. Repeated conflicts pause protection."/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Check for resets, sleep and reconnects while running. Two matching readings are required before correction. Repeated resets pause protection."/>
               <CheckBox Name="Tray" Content="  Keep running when I close the window"/>
               <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,18,0,14" Padding="0,12,0,0">
-                <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="GammaRamp 1.0   ·   MIT license&#x0a;Settings are stored in %AppData%\GammaRamp\Desktop.&#x0a;Keep the executable in the same location when updating."/>
+                <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="GammaRamp 1.1   ·   MIT license&#x0a;Live adjustments save automatically. Strong changes have a 15-second safety timer. Ctrl+Alt+Shift+F11 restores the selected display's original settings while the app runs.&#x0a;&#x0a;Profiles are in %AppData%\GammaRamp\Desktop."/>
               </Border>
               <DockPanel>
                 <Button DockPanel.Dock="Left" Name="Quit" Content="Quit" Style="{StaticResource Plain}"/>
@@ -324,7 +333,7 @@
             <StackPanel Name="NameDialog">
               <TextBlock Style="{StaticResource Small}" Text="Profile name" Margin="0,14,0,8"/>
               <TextBox Name="ProfileName" AutomationProperties.Name="Profile name" MaxLength="60" Height="38"/>
-              <TextBlock Style="{StaticResource Small}" Text="Saving a preset leaves your display unchanged." Margin="0,9,0,20"/>
+              <TextBlock Style="{StaticResource Small}" Text="Save these settings for reuse on any display." Margin="0,9,0,20"/>
               <Button Name="Save" Content="Save profile" Style="{StaticResource Primary}" HorizontalAlignment="Right"/>
             </StackPanel>
           </StackPanel>

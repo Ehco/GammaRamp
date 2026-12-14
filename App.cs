@@ -20,13 +20,13 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyCompany("GammaRamp contributors")]
 [assembly: AssemblyProduct("GammaRamp")]
 [assembly: AssemblyCopyright("© 2026 Ehco and GammaRamp contributors")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace GammaRamp
 {
-    internal sealed class App
+    internal sealed partial class App
     {
         const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string StartupName = "GammaRampDesktop";
@@ -36,13 +36,10 @@ namespace GammaRamp
         readonly Settings settings;
         readonly Engine engine = new Engine();
         readonly Guard guard = new Guard();
-        readonly DispatcherTimer countdown = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         readonly DispatcherTimer recovery = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         readonly DispatcherTimer settle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         readonly Forms.NotifyIcon tray;
-        readonly Stopwatch trialWatch = new Stopwatch();
         readonly Application application;
-        Engine.Change trial;
         bool closing;
         string topology;
         readonly EventWaitHandle activate;
@@ -62,10 +59,18 @@ namespace GammaRamp
         [STAThread]
         static int Main(string[] args)
         {
-            bool created;
+            bool created, firstLive;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\GammaRamp.Desktop.Open.2", out created))
+            using (var liveMarker = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\GammaRamp.Desktop.Live.1", out firstLive))
             {
-                if (!created) { signal.Set(); return 0; }
+                if (!created)
+                {
+                    if (firstLive && !args.Contains("--tray"))
+                        MessageBox.Show("An earlier GammaRamp is still running. Save any edits, choose Quit from its gear menu or tray icon, then reopen this version.",
+                            "GammaRamp Live", MessageBoxButton.OK, MessageBoxImage.Information);
+                    else if (!firstLive) signal.Set();
+                    return 0;
+                }
                 try
                 {
                     var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -95,6 +100,8 @@ namespace GammaRamp
             window.MaxHeight = Math.Max(550,SystemParameters.WorkArea.Height);
             window.Height = Math.Min(window.Height,window.MaxHeight);
             editor = new Editor(window, settings, Status);
+            edits = new LiveEdits(engine,settings,store.Save);
+            ConnectLiveControls();
             window.Closing += (s,e) =>
             {
                 if (closing) return;
@@ -102,11 +109,11 @@ namespace GammaRamp
                 window.Dispatcher.BeginInvoke((Action)CloseWindow);
             };
             window.PreviewKeyDown += Keys;
-            window.StateChanged += (s,e) => { if (window.WindowState == WindowState.Minimized && trial != null) Revert(); };
-            app.SessionEnding += (s,e) => { if (trial != null) Revert(); };
+            window.StateChanged += (s,e) => { if (window.WindowState == WindowState.Minimized) FinishEdits(); };
+            app.SessionEnding += (s,e) => FinishEdits();
             app.DispatcherUnhandledException += (s,e) =>
             {
-                if (trial != null) Revert();
+                if (edits.Busy) CancelLive(false);
                 Status(e.Exception.GetBaseException().Message, true);
                 e.Handled = true;
             };
@@ -119,11 +126,14 @@ namespace GammaRamp
             Click("SaveAs", () => Dialog(false));
             Click("Save", Save);
             Click("More", Menu);
-            Click("Refresh", () => { Amd.Close(); Nvidia.Close(); Refresh(); guard.Reset(); Recover(false); });
-            Click("Apply", () => { if (trial == null) TryProfile(); else Keep(); });
-            Click("Restore", () => { if (trial == null) Restore(); else Revert(); });
+            Click("Refresh", () => { FinishEdits(); Amd.Close(); Nvidia.Close(); Refresh(); guard.Reset(); Recover(false); });
+            Click("Apply", () => { if (edits.Pending?.Caution == true) SaveLive(true); else { FinishEdits(); CheckDisplay(); } });
+            Click("Restore", () =>
+            {
+                if (edits.Pending?.Caution == true) CancelLive(false);
+                else { FinishEdits(); Restore(false); }
+            });
             tray = MakeTray();
-            countdown.Tick += (s,e) => Tick();
             recovery.Tick += (s,e) => Recover(false);
             settle.Tick += (s,e) => { settle.Stop(); Recover(false); };
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
@@ -164,22 +174,34 @@ namespace GammaRamp
             }
         }
 
+        bool HistoryShortcut(Key key, ModifierKeys modifiers, bool repeat)
+        {
+            if (Overlay) return false;
+            bool redo = (key == Key.Y && modifiers == ModifierKeys.Control) ||
+                (key == Key.Z && modifiers == (ModifierKeys.Control | ModifierKeys.Shift));
+            if (!redo && (key != Key.Z || modifiers != ModifierKeys.Control)) return false;
+            if (!repeat) { if (redo) Run(Redo); else Run(Undo); }
+            return true;
+        }
+
         void Keys(object sender, KeyEventArgs e)
         {
+            if (HistoryShortcut(e.Key,Keyboard.Modifiers,e.IsRepeat)) { e.Handled = true; return; }
             if (e.Key == Key.Escape)
             {
-                if (trial != null) Revert();
+                if (editor.Profiles.IsDropDownOpen || editor.Monitors.IsDropDownOpen) return;
+                if (edits.Busy) CancelLive(true);
                 else if (Overlay) Dismiss();
-                else return;
+                else if (!e.IsRepeat) Run(Undo);
                 e.Handled = true;
             }
             if (e.Key == Key.Return && Overlay && Find<StackPanel>("NameDialog").IsVisible)
             {
                 Run(Save); e.Handled = true;
             }
-            if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S && trial == null && !Overlay)
+            if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S && !Overlay)
             {
-                Dialog(false); e.Handled = true;
+                Run(() => Dialog(false)); e.Handled = true;
             }
         }
 
@@ -198,7 +220,7 @@ namespace GammaRamp
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Open GammaRamp", null, (s,e) => Show());
             menu.Items.Add("Reapply confirmed profiles", null, (s,e) => { guard.Reset(); Recover(true); });
-            menu.Items.Add("Restore selected display", null, (s,e) => { Show(); if (trial == null && !Overlay) Run(Restore); });
+            menu.Items.Add("Restore selected display", null, (s,e) => { Show(); if (!edits.Busy && !Overlay) Run(() => Restore(false)); });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("Quit", null, (s,e) => Quit());
             icon.ContextMenuStrip = menu;
@@ -217,7 +239,7 @@ namespace GammaRamp
 
         void CloseWindow()
         {
-            if (trial != null) Revert();
+            FinishEdits();
             Dismiss();
             if (settings.ToTray)
             {
@@ -233,9 +255,10 @@ namespace GammaRamp
         void Quit()
         {
             if (closing) return;
-            if (trial != null) Revert();
+            FinishEdits();
             closing = true;
-            recovery.Stop(); settle.Stop(); countdown.Stop();
+            recovery.Stop(); settle.Stop(); liveTimer.Stop();
+            RemoveEmergencyKey();
             SystemEvents.DisplaySettingsChanged -= DisplayChanged;
             SystemEvents.PowerModeChanged -= PowerChanged;
             SystemEvents.SessionSwitch -= SessionChanged;
@@ -253,7 +276,8 @@ namespace GammaRamp
             window.Dispatcher.BeginInvoke((Action)(() =>
             {
                 if (closing) return;
-                if (trial != null) Revert();
+                // A driver may broadcast a mode change after our own write.
+                // Let it settle and re-resolve the topology before reacting.
                 settle.Stop(); settle.Start();
             }));
         }
@@ -273,7 +297,7 @@ namespace GammaRamp
 
         void Recover(bool manual)
         {
-            if (trial != null || closing || Overlay) return;
+            if (edits.Busy || closing || Overlay) return;
             if (!manual && settings.Active.Count == 0 && !window.IsVisible && pendingRestore.Count == 0) return;
             try
             {
@@ -311,7 +335,15 @@ namespace GammaRamp
                     }
                     try
                     {
-                        var result = engine.Apply(d.Key, a.Profile.Values, true);
+                        var result = engine.Apply(d.Key, a.Profile.Values, true,
+                            manual ? (Func<Snapshot,bool>)null : actual => guard.ConfirmMismatch(d.Key,actual,DateTime.UtcNow));
+                        if (result.Deferred)
+                        {
+                            error = d.Model + " · A change was detected. Waiting for a second reading.";
+                            if (!settle.IsEnabled) settle.Start();
+                            continue;
+                        }
+                        guard.Matched(d.Key);
                         if (result.Limited) error = d.Model + " · Tone verified. A driver color control is unavailable.";
                         checkedCount++;
                         if (result.Changed) { changed++; guard.Record(d.Key, DateTime.UtcNow); }
@@ -330,122 +362,13 @@ namespace GammaRamp
             catch (Exception e) { Status("Display check failed. " + e.Message, true); }
         }
 
-        void TryProfile()
-        {
-            if (editor.Display?.IsSafe != true) return;
-            if (store.ReadOnly) throw new IOException(store.Warning);
-            if (pendingRestore.ContainsKey(editor.Display.Key))
-                throw new InvalidOperationException("Previous changes still need to revert. Check the display connection and refresh.");
-            trial = engine.Apply(editor.Display.Key, editor.Value);
-            trialWatch.Restart();
-            TrialMode(true);
-            countdown.Start(); Tick();
-        }
-
-        void TrialMode(bool on)
-        {
-            editor.Previewing = on;
-            Find<Grid>("EditorArea").IsEnabled = !on;
-            Find<Button>("SettingsButton").IsEnabled = !on;
-            Find<Button>("Restore").Content = on ? "Revert" : "Restore original";
-            Find<Button>("Restore").ToolTip = on ? "Undo the preview (Esc)" : "Restore the settings from before the first kept profile";
-            Find<Button>("Restore").IsEnabled = on || editor.Active != null;
-            Find<Button>("Apply").Content = on ? "Keep changes" : "Apply";
-            Find<Button>("Apply").IsEnabled = !on;
-            Find<Button>("Apply").ToolTip = on ? "Save and remember for this display" : "Try these settings for 15 seconds";
-            Find<Button>("Restore").Focus();
-            editor.Paint();
-        }
-
-        void Tick()
-        {
-            if (trial == null) return;
-            int left = 15 - (int)trialWatch.Elapsed.TotalSeconds;
-            if (left <= 0) { Revert(); return; }
-            if (trialWatch.ElapsedMilliseconds >= 750) Find<Button>("Apply").IsEnabled = true;
-            Status("Keep these settings? Reverting in " + left + "s. Esc cancels.", true);
-        }
-
-        void Revert()
-        {
-            if (trial == null) return;
-            var cancel = trial; trial = null;
-            countdown.Stop();
-            try { cancel.Undo(); Status("Previous display settings restored. Your edits are still here."); }
-            catch (Exception e)
-            {
-                Status("Restore failed. " + e.Message, true);
-                // Retain the recovery snapshot, including after an unplug during a trial.
-                pendingRestore[cancel.Key] = cancel.Before;
-                recovery.Start();
-                settle.Stop(); settle.Start();
-            }
-            TrialMode(false);
-        }
-
-        readonly Dictionary<string,Snapshot> pendingRestore = new Dictionary<string,Snapshot>();
-
-        void Keep()
-        {
-            if (trial == null) return;
-            if (trialWatch.Elapsed.TotalSeconds >= 15) { Revert(); return; }
-            var prior = editor.Active;
-            string key = trial.Key;
-            try
-            {
-                if (!trial.Verified()) throw new InvalidOperationException("The driver changed during the preview.");
-                var baseline = prior?.Original;
-                if (baseline == null || baseline.Vendor != trial.Before.Vendor) baseline = trial.Before;
-                settings.Active[key] = new Assignment {
-                    Original = baseline, Profile = new Named { Name = editor.ProfileName, Values = editor.Value.Copy() } };
-                store.Save(settings);
-            }
-            catch (Exception e)
-            {
-                if (prior == null) settings.Active.Remove(key); else settings.Active[key] = prior;
-                Revert();
-                if (pendingRestore.ContainsKey(key)) return;
-                throw new IOException("Could not keep the profile. " + e.Message);
-            }
-            trial = null; countdown.Stop();
-            guard.Reset();
-            TrialMode(false);
-            editor.Configure();
-            if (settings.Guard) recovery.Start();
-            Status("Saved for " + editor.Display.Model + ". " +
-                (StartsWithWindows() ? "Restores at sign-in." : "Enable start at sign-in in Preferences to restore after reboot."));
-        }
-
-        void Restore()
-        {
-            var assignment = editor.Active;
-            if (assignment == null) { Status("No profile is active on this display."); return; }
-            if (MessageBox.Show(window,"Restore the original colors and stop reapplying this display's profile? Your saved presets will stay in the library.",
-                "Restore " + editor.Display.Model, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-            var key = editor.Display.Key;
-            var current = Live.Read(key).State;
-            try
-            {
-                engine.Restore(key, assignment.Original);
-                settings.Active.Remove(key);
-                store.Save(settings);
-            }
-            catch
-            {
-                settings.Active[key] = assignment;
-                if (Tune.Readable(current.Ramp)) engine.Restore(key,current);
-                throw;
-            }
-            editor.Configure();
-            Status("Original display settings restored. Automatic reapplication stopped for this display.");
-        }
-
         static bool StartsWithWindows() => string.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\" + StartupKey,
             StartupName,null) as string, StartupCommand, StringComparison.OrdinalIgnoreCase);
 
         void Dialog(bool prefs)
         {
-            if (trial != null) return;
+            if (edits.Pending?.Caution == true) return;
+            FinishEdits();
             Find<TextBlock>("DialogTitle").Text = prefs ? "Preferences" : "Save profile";
             Find<StackPanel>("Prefs").Visibility = prefs ? Visibility.Visible : Visibility.Collapsed;
             Find<StackPanel>("NameDialog").Visibility = prefs ? Visibility.Collapsed : Visibility.Visible;
@@ -521,6 +444,7 @@ namespace GammaRamp
 
         void Menu()
         {
+            FinishEdits();
             var menu = new ContextMenu { PlacementTarget = Find<Button>("More"),
                 Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
             Add(menu, "Import profile or v1 scheme…", Import);
@@ -562,8 +486,7 @@ namespace GammaRamp
                 settings.Profiles.Add(p);
             }
             SaveLibrary(prior,null);
-            editor.Profiles.SelectedItem = list[0];
-            Status("Imported " + list.Count + " profile(s). Review before applying. Legacy values are approximate.");
+            Status("Imported " + list.Count + " profile(s). Select one to apply it. Legacy values are approximate.");
         }
 
         void Delete()

@@ -52,8 +52,9 @@ namespace GammaRamp
     {
         readonly Func<string, Live> read;
         public Engine(Func<string,Live> reader = null) { read = reader ?? Live.Read; }
+        public Live Inspect(string key) => read(key);
 
-        static bool Same(Snapshot actual, Snapshot target) =>
+        internal static bool Same(Snapshot actual, Snapshot target) =>
             Tune.Matches(actual.Ramp, target.Ramp) &&
             (!target.Saturation.HasValue || target.Saturation == actual.Saturation) &&
             (!target.Hue.HasValue || target.Hue == actual.Hue);
@@ -64,7 +65,7 @@ namespace GammaRamp
                 throw new InvalidOperationException("Can't restore " + what + " on this driver.");
         }
 
-        static void Write(Live live, Snapshot target, bool forceRamp = false)
+        void Write(string key, Live live, Snapshot target)
         {
             if (target.Vendor != live.State.Vendor)
                 throw new InvalidOperationException("Graphics adapter changed. Review the profile first.");
@@ -83,8 +84,10 @@ namespace GammaRamp
                 color = true;
                 if (!live.Controls.Hue.Write(target.Hue.Value)) failed.Add("hue");
             }
-            // Some vendor setters also reset the LUT, so always write it last.
-            if ((color || forceRamp || !Tune.Matches(live.State.Ramp, target.Ramp)) && !live.SetRamp(target.Ramp))
+            // Color changes can disturb the LUT. Re-read it instead of always
+            // writing a second time, which can produce a visible flash.
+            if (color) live = read(key);
+            if (!Tune.Matches(live.State.Ramp, target.Ramp) && !live.SetRamp(target.Ramp))
                 failed.Add("gamma");
             if (failed.Count > 0)
                 throw new InvalidOperationException("The driver rejected " + string.Join(", ", failed) + ".");
@@ -104,11 +107,11 @@ namespace GammaRamp
         {
             var live = read(key);
             if (Same(live.State, target)) return;
-            Write(live, target, true);
+            Write(key, live, target);
             if (!Verify(key, target)) throw new InvalidOperationException("The driver did not restore the previous display settings.");
         }
 
-        public Change Apply(string key, Tune values, bool recoverTone = false)
+        public Change Apply(string key, Tune values, bool recoverTone = false, Func<Snapshot,bool> confirmMismatch = null)
         {
             var live = read(key);
             if (!Tune.Readable(live.State.Ramp))
@@ -134,9 +137,14 @@ namespace GammaRamp
             var target = live.Target(values);
             var change = new Change(this, key, live.State, target) { Limited = limited };
             if (Same(live.State, target)) return change;
+            if (confirmMismatch != null && !confirmMismatch(live.State))
+            {
+                change.Deferred = true;
+                return change;
+            }
             try
             {
-                Write(live, target);
+                Write(key, live, target);
                 if (!Verify(key, target))
                     throw new InvalidOperationException("The driver ignored a change. Try a gentler curve or turn off competing color tools.");
                 change.Changed = true;
@@ -158,7 +166,7 @@ namespace GammaRamp
             readonly Engine engine;
             public readonly string Key;
             public readonly Snapshot Before, Target;
-            public bool Changed, Limited;
+            public bool Changed, Limited, Deferred;
             public Change(Engine owner, string key, Snapshot before, Snapshot target)
             {
                 engine = owner; Key = key; Before = before; Target = target;
@@ -173,14 +181,39 @@ namespace GammaRamp
     internal sealed class Guard
     {
         readonly Dictionary<string,Queue<DateTime>> attempts = new Dictionary<string,Queue<DateTime>>();
-        public bool Paused(string key) => attempts.ContainsKey(key) && attempts[key].Count >= 3;
+        readonly Dictionary<string,Snapshot> first = new Dictionary<string,Snapshot>();
+        readonly Dictionary<string,DateTime> since = new Dictionary<string,DateTime>();
+        readonly HashSet<string> suspended = new HashSet<string>();
+        public bool Paused(string key) => suspended.Contains(key) || attempts.ContainsKey(key) && attempts[key].Count >= 2;
+        public void Pause(string key) { if (key != null) suspended.Add(key); }
+
+        public bool ConfirmMismatch(string key, Snapshot current, DateTime now)
+        {
+            Snapshot candidate;
+            if (first.TryGetValue(key, out candidate))
+            {
+                var seconds = (now - since[key]).TotalSeconds;
+                if (seconds >= 0 && seconds < 8 && Engine.Same(current,candidate))
+                    return seconds >= 1;
+            }
+            first[key] = current;
+            since[key] = now;
+            return false;
+        }
+
+        public void Matched(string key) { first.Remove(key); since.Remove(key); }
         public void Record(string key, DateTime now)
         {
+            Matched(key);
             if (!attempts.ContainsKey(key)) attempts[key] = new Queue<DateTime>();
             var q = attempts[key];
             while (q.Count > 0 && (now - q.Peek()).TotalSeconds > 90) q.Dequeue();
             q.Enqueue(now);
         }
-        public void Reset() => attempts.Clear();
+        public void Reset(string key = null)
+        {
+            if (key == null) { attempts.Clear(); first.Clear(); since.Clear(); suspended.Clear(); }
+            else { attempts.Remove(key); Matched(key); suspended.Remove(key); }
+        }
     }
 }

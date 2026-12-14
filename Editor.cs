@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -24,12 +25,17 @@ namespace GammaRamp
         readonly string[] inks = { "#72E6C1", "#FF8689", "#67DEA6", "#7AB4FF" };
         readonly string[] units = { "%", "%", "", "%", "°" };
         bool updating, original;
-        int channel = -1;
+        int channel = -1, sequence, pointerGesture, keyboardGesture;
+        public event Action<Named,int> Edited;
+        public event Action Switching;
+        public event Action Configured;
         Tune initial;
         public Tune Value = new Tune();
         public Display Display => Monitors.SelectedItem as Display;
         public Named Selected => Profiles.SelectedItem as Named;
-        public string ProfileName => Selected?.Name ?? "Custom";
+        public string ProfileName => Selected?.Name ?? (Profiles.SelectedIndex == 1 ? Active?.Profile.Name : null) ?? "Custom";
+        public Named Current() => new Named { Name = ProfileName, Values = Value.Copy() };
+        public bool Dragging => pointerGesture != 0 && Mouse.LeftButton == MouseButtonState.Pressed;
         public bool Previewing;
         public ComboBox Profiles => Find<ComboBox>("Profiles");
         public ComboBox Monitors => Find<ComboBox>("Monitors");
@@ -65,19 +71,27 @@ namespace GammaRamp
             sliders[4].Foreground = Brushes.Transparent;
             sliders[3].Background = new LinearGradientBrush(Color.FromRgb(83,90,100), Color.FromRgb(69,194,143),0);
             sliders[3].Foreground = Brushes.Transparent;
-            Monitors.SelectionChanged += (s,e) => { if (!updating) Configure(); };
+            Monitors.SelectionChanged += (s,e) =>
+            {
+                if (updating) return;
+                Switching?.Invoke();
+                Configure();
+            };
             Profiles.SelectionChanged += (s,e) =>
             {
                 if (updating) return;
+                var previous = new Named { Name = (e.RemovedItems.Count > 0 ? e.RemovedItems[0] as Named : null)?.Name ??
+                    (initial.Same(Value) ? Active?.Profile.Name : null) ?? "Custom", Values = Value.Copy() };
                 Value = (Selected?.Values ?? initial ?? new Tune()).Copy();
-                notify("Profile loaded in the editor. Apply to try it on this display.", false);
                 Fit(); Sync();
+                Edited?.Invoke(previous,++sequence);
             };
             Find<Button>("Neutral").Click += (s,e) =>
             {
+                var previous = Current();
                 Value = new Tune(); channel = -1;
                 MarkEdited(); Sync();
-                notify("Neutral sliders loaded. Apply to reset this display.", false);
+                Edited?.Invoke(previous,++sequence);
             };
             Find<Button>("Compare").Click += (s,e) => { original = !original; Paint(); };
         }
@@ -99,6 +113,14 @@ namespace GammaRamp
             Grid.SetColumn(box,2);
             row.Children.Add(label); row.Children.Add(slide); row.Children.Add(box);
             Find<Panel>(n < 3 ? "ToneRows" : "ColorRows").Children.Add(row);
+            slide.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler((s,e) =>
+            {
+                if (e.ChangedButton == MouseButton.Left) pointerGesture = ++sequence;
+            }), true);
+            slide.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler((s,e) => pointerGesture = 0), true);
+            slide.PreviewKeyDown += (s,e) => { if (!e.IsRepeat) keyboardGesture = ++sequence; };
+            slide.PreviewKeyUp += (s,e) => keyboardGesture = 0;
+            slide.LostKeyboardFocus += (s,e) => keyboardGesture = 0;
             slide.ValueChanged += (s,e) => { if (!updating) Edit(n,(int)Math.Round(slide.Value)); };
             slide.PreviewMouseDoubleClick += (s,e) => { Edit(n, n == 2 ? 100 : n == 4 ? 0 : 50); e.Handled = true; };
             box.GotKeyboardFocus += (s,e) => box.Dispatcher.BeginInvoke((Action)box.SelectAll);
@@ -130,7 +152,7 @@ namespace GammaRamp
 
         void Commit(int n)
         {
-            if (updating || !inputs[n].IsEnabled || Previewing) return;
+            if (updating || !inputs[n].IsEnabled) return;
             string text = inputs[n].Text.Replace("%","").Replace("°","").Trim().Replace(',','.');
             double number;
             if (text == "Mixed" || text == "—") return;
@@ -145,7 +167,8 @@ namespace GammaRamp
 
         void Edit(int n, int input)
         {
-            if (Previewing || !sliders[n].IsEnabled) return;
+            if (!sliders[n].IsEnabled) return;
+            var before = Current();
             int value = (int)Math.Max(sliders[n].Minimum,Math.Min(sliders[n].Maximum,input));
             if (n == 3) Value.Vibrance = value;
             else if (n == 4) Value.Hue = value;
@@ -156,14 +179,10 @@ namespace GammaRamp
                 if (n == 1) Value.RGB[i].Contrast = value;
                 if (n == 2) Value.RGB[i].Gamma = value;
             }
-            MarkEdited();
-            Sync();
-            if (Display?.IsSafe == true)
-            {
-                bool safe = Tune.Readable(Value.Ramp());
-                notify(safe ? "Preview only. Apply to try these settings for 15 seconds." :
-                    "Too much detail would be lost. Reduce brightness or contrast.", !safe);
-            }
+            if (before.Values.Same(Value)) { Sync(); return; }
+            MarkEdited(); Sync();
+            int gesture = Dragging ? pointerGesture : keyboardGesture != 0 ? keyboardGesture : ++sequence;
+            Edited?.Invoke(before,gesture);
         }
 
         void MarkEdited()
@@ -225,9 +244,27 @@ namespace GammaRamp
             Find<Button>("Restore").IsEnabled = d?.IsSafe == true && Active != null;
             Find<Button>("Apply").IsEnabled = d?.IsSafe == true;
             notify(d == null ? "Connect a display and refresh." : d.Block ??
-                (Active == null ? "Apply to try changes for 15 seconds." : "Confirmed settings loaded for this display."),
+                "Move a slider to adjust this display.",
                 d == null || !d.IsSafe);
             Fit(); Sync();
+            Configured?.Invoke();
+        }
+
+        public void Adopt(Named state, bool remember)
+        {
+            if (state != null) Value = state.Values.Copy();
+            if (remember) initial = Value.Copy();
+            original = false;
+            var match = data.Profiles.FirstOrDefault(p => p.Name == state?.Name && p.Values.Same(Value));
+            Library(match);
+            Fit(); Sync();
+        }
+
+        public void CancelGesture()
+        {
+            if (Dragging) Mouse.Capture(null);
+            pointerGesture = keyboardGesture = 0;
+            Sync();
         }
 
         public void Library(Named selection = null)
@@ -241,7 +278,7 @@ namespace GammaRamp
             if (match != null) Profiles.SelectedItem = match;
             else Profiles.SelectedIndex = Value.Same(initial) ? 1 : 0;
             var label = Find<TextBlock>("Applied");
-            label.Text = Active == null ? "No confirmed profile" : "Confirmed   ·   " + Active.Profile.Name;
+            label.Text = Active == null ? "No saved adjustment on this display" : "Saved   ·   " + Active.Profile.Name;
             label.ToolTip = label.Text;
             updating = false;
         }
@@ -277,15 +314,19 @@ namespace GammaRamp
                     i == 2 ? (v / 100.0).ToString("0.00", CultureInfo.InvariantCulture) : v.ToString() + units[i];
             }
             Find<TextBlock>("CurveHint").Text = channel < 0 ? "RGB" : names[channel+1];
-            if (!Previewing) Find<Button>("Apply").IsEnabled = Display?.IsSafe == true && Tune.Readable(Value.Ramp());
             updating = false;
-            if (!paint.IsEnabled) paint.Start();
+            SchedulePaint();
         }
+
+        public void SchedulePaint() { if (!paint.IsEnabled) paint.Start(); }
 
         public void Paint()
         {
             paint.Stop();
             bool applied = Previewing || Active != null && Active.Profile.Values.Same(Value);
+            var handle = new WindowInteropHelper(window).Handle;
+            if (handle != IntPtr.Zero && Display != null &&
+                System.Windows.Forms.Screen.FromHandle(handle).DeviceName != Display.Device) applied = false;
             Find<Button>("Compare").IsEnabled = !applied;
             Find<Button>("Compare").Content = applied ? "On display" : original ? "Show edits" : "Show original";
             // Avoid drawing the same adjustment twice during a desktop trial.

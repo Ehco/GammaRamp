@@ -19,7 +19,7 @@
     <LocalWpf>$(FrameworkPathOverride)\WPF</LocalWpf>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="App.cs;Displays.cs;Drivers.cs;Editor.cs;Engine.cs;Preview.cs;Profiles.cs" />
+    <Compile Include="App.cs;Displays.cs;Drivers.cs;Editor.cs;Engine.cs;Preview.cs;Profiles.cs;LiveEdits.cs;LiveController.cs" />
     <EmbeddedResource Include="Window.xaml" LogicalName="Window.xaml" />
     <None Include="app.manifest;GammaRamp.ico;Tests.cs;build.ps1;README.md;LICENSE"/>
     <Reference Include="System.Windows.Forms" />

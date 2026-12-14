@@ -15,7 +15,7 @@ $argsCommon = @('/nologo','/noconfig','/nostdlib+','/langversion:7.3','/platform
     '/deterministic+','/warn:4','/codepage:65001','/win32manifest:app.manifest')
 foreach ($ref in $refs) { $argsCommon += "/reference:$framework\$ref.dll" }
 New-Item -ItemType Directory -Path 'bin' -Force | Out-Null
-$files = @('Displays.cs','Drivers.cs','Profiles.cs','Engine.cs','App.cs','Editor.cs','Preview.cs')
+$files = @('Displays.cs','Drivers.cs','Profiles.cs','Engine.cs','App.cs','Editor.cs','Preview.cs','LiveEdits.cs','LiveController.cs')
 $argsCommon += '/resource:Window.xaml,Window.xaml','/win32icon:GammaRamp.ico'
 & $dotnet $csc @argsCommon /target:winexe /out:bin\GammaRamp.exe @files
 if ($LASTEXITCODE) { throw 'Build failed.' }
