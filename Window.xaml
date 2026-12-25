@@ -300,7 +300,7 @@
       </ScrollViewer>
       <DockPanel Grid.Row="2" Margin="24,0,23,0">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="16,0,0,0">
-          <CheckBox Name="SignIn" Content="Restore at sign-in" Margin="0" Cursor="Hand" FontSize="13"
+          <CheckBox Name="SignIn" Content="Start with Windows" Margin="0" Cursor="Hand" FontSize="13"
                     VerticalAlignment="Center" ToolTip="Start GammaRamp in the tray and restore saved monitor settings when you sign in to Windows.">
             <CheckBox.Template>
               <ControlTemplate TargetType="CheckBox">
@@ -338,13 +338,13 @@
               <TextBlock Name="DialogTitle" Style="{StaticResource Heading}" FontSize="19"/>
             </DockPanel>
             <StackPanel Name="Prefs">
-              <CheckBox Name="Startup" Content="  Restore at sign-in"/>
+              <CheckBox Name="Startup" Content="  Start with Windows"/>
               <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Start in the tray and restore each monitor's saved settings when you sign in to Windows."/>
               <CheckBox Name="Watch" Content="  Restore profiles after display resets"/>
-              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="Check for resets, sleep and reconnects while running. Two matching readings are required before correction. Repeated resets pause protection."/>
+              <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="After a reset, check twice before restoring saved values. Keep retrying until they stick, even after a driver restart."/>
               <CheckBox Name="Tray" Content="  Keep running when I close the window"/>
               <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,18,0,14" Padding="0,12,0,0">
-                <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="GammaRamp 1.1.1   ·   MIT license&#x0a;Live adjustments save automatically. Strong changes have a 15-second safety timer. Ctrl+Alt+Shift+F11 restores the selected display's original settings while the app runs.&#x0a;&#x0a;Profiles are in %AppData%\GammaRamp\Desktop."/>
+                <TextBlock Style="{StaticResource Small}" TextWrapping="Wrap" Text="GammaRamp 1.1.2   ·   MIT license&#x0a;Live adjustments save automatically. Strong changes have a 15-second safety timer. Ctrl+Alt+Shift+F11 restores the selected display's original settings while the app runs.&#x0a;&#x0a;Profiles are in %AppData%\GammaRamp\Desktop."/>
               </Border>
               <DockPanel>
                 <Button DockPanel.Dock="Left" Name="Quit" Content="Quit" Style="{StaticResource Plain}"/>

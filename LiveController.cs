@@ -169,7 +169,10 @@ namespace GammaRamp
             editor.CancelGesture();
             if (edits.Busy && !CancelLive(false)) return;
             liveTimer.Stop();
-            guard.Pause(KeyId);
+            // A failed gesture is never a new target. Keep protecting only
+            // the last confirmed settings once the driver is available.
+            guard.ClearReading(KeyId);
+            if (settings.Guard && editor.Active != null && !guard.Paused(KeyId)) RecheckSoon();
             UpdateActions();
             Status(error.Message,true);
         }
@@ -183,7 +186,6 @@ namespace GammaRamp
             try
             {
                 edits.Cancel(allowRedo);
-                if (step.Key == KeyId) editor.Adopt(step.From,true);
                 Status("Reverted   ·   " + Describe(step.From.Values));
                 return true;
             }
@@ -193,13 +195,19 @@ namespace GammaRamp
                 {
                     pendingRestore[step.Key] = step.Before;
                     recovery.Start();
-                    settle.Stop(); settle.Start();
+                    RecheckSoon();
                 }
-                guard.Pause(step.Key);
+                guard.ClearReading(step.Key);
                 Status("Restore pending. " + ex.Message,true);
                 return false;
             }
-            finally { UpdateActions(); }
+            finally
+            {
+                // Never carry a canceled preview into the next edit, even
+                // when the hardware rollback has to wait for a reconnect.
+                if (step.Key == KeyId) editor.Adopt(step.From,true);
+                UpdateActions();
+            }
         }
 
         void Undo()
@@ -209,7 +217,7 @@ namespace GammaRamp
             if (editor.Display?.IsSafe != true || !edits.CanUndo(KeyId)) { Status("No earlier edit on this display."); return; }
             try
             {
-                var undo = edits.Undo(KeyId);
+                var undo = edits.Undo(KeyId,guard.Pause);
                 editor.Adopt(undo.From,true);
                 guard.Reset(KeyId);
                 Status("Undone   ·   " + Describe(undo.From.Values));

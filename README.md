@@ -12,7 +12,7 @@
 2. Select your monitor. Adjust all three channels together or choose red, green or blue. Drag a slider or type an exact number and press **Enter**. Double-click a slider to reset that control.
 3. Ordinary changes save automatically as you finish editing. Choose **… → Check display** to compare the driver's reported values with the sliders.
 4. Choose **Save as** to make a reusable named preset. Selecting a preset applies it to the selected monitor. The **…** menu imports and exports JSON profiles.
-5. Turn on **Restore at sign-in** in the bottom bar or Preferences. GammaRamp will start in the tray and reapply each display's saved settings when you sign in to Windows. This option is off by default. Your profiles stay saved either way.
+5. Turn on **Start with Windows** in the bottom bar or Preferences to launch GammaRamp in the tray and restore your settings at sign-in. This switch is off by default. Leave **Restore profiles after display resets** enabled in Preferences to keep your settings applied while GammaRamp runs.
 
 Runs on x64 Windows 10 or 11 with .NET Framework 4.8 and a compatible SDR display driver. The single-file release is unsigned. You can build it from source below.
 
@@ -35,7 +35,7 @@ Gamma of **1.70 or higher**, gamma below 0.70 and large changes to brightness, c
 ## Profiles and updates
 
 - Settings are stored in `%AppData%\GammaRamp\Desktop\settings.json`. Atomic replacement preserves the previous file as `settings.json.bak`. Back up this folder with the app closed.
-- To update, quit through the tray and replace the executable in place. If you move the file, enable sign-in again from its new location. Only the optional sign-in setting writes the current user's Run entry, named `GammaRampDesktop`.
+- To update, quit through the tray and replace the executable in place. If you move the file, enable **Start with Windows** from its new location. Only this switch writes the current user's Run entry, named `GammaRampDesktop`.
 - Confirmed adjustments are stored separately from named presets. Editing or deleting a preset won't change another monitor's saved settings.
 - Exported JSON contains a name and slider values. Importing leaves the desktop alone until you select the profile. Older GammaRamp v1 scheme files are converted approximately, one profile per display. Review each converted preset on the intended display. Raw ramp capture files are unsupported.
 - The app matches a hash of the monitor's EDID when available. Duplicate monitor data and missing EDIDs can require matching by connection path. After a cable or GPU change, confirm the monitor selection and reselect a preset if needed. Mirrored outputs and ambiguous display identities are blocked.
@@ -54,14 +54,21 @@ GammaRamp builds three 256-entry, 16-bit Windows ramps. Saturation and hue use A
 
 The preview image and curve help compare settings. Actual output depends on the display pipeline. GammaRamp uses its own slider math and profile format. It does not install ICC files or change NVIDIA Control Panel's saved slider positions.
 
+## Automatic recovery
+
+**Restore profiles after display resets** is on by default. GammaRamp checks each monitor every 20 seconds and after display changes, wake and unlock. It waits for two consistent readings before restoring a saved value. It skips live edits and unconfirmed previews.
+
+If a driver restarts, rejects a write or resets the colors again, GammaRamp keeps trying without an attempt limit. It schedules follow-up checks about three seconds apart. Once the values match, it stops writing and returns to periodic checks. A disconnected monitor can recover when it returns. Other monitors continue to work independently.
+
+Keep GammaRamp running in the tray for ongoing recovery. **Start with Windows** controls sign-in separately. If recovery is off, startup still attempts to restore the saved settings once.
+
 ## If the screen flickers or resets
 
 Windows can [reset or silently reject gamma ramps](https://learn.microsoft.com/windows/win32/api/wingdi/nf-wingdi-setdevicegammaramp). HDR and Advanced Color outputs are excluded. Other calibration tools, games or driver utilities can also change the output. A successful readback confirms what the driver reports. It cannot measure light from the panel or rule out a short flicker.
 
 1. Open **… → Check display** after finishing an adjustment. This reads the driver. The status line reports a match, a neutral ramp or a different curve.
 2. Open Preferences and turn off **Restore profiles after display resets** to compare behavior with recovery disabled.
-3. With recovery on, the app checks every 20 seconds and after display, resume and unlock events. It skips recovery during live edits. A mismatch must persist across two readings before an automatic correction. Two corrections or failed attempts in 90 seconds pause that monitor. Use the refresh button after resolving the conflict.
-4. If you use another calibration utility, avoid having both programs restore the same display. The tray's **Reapply confirmed profiles** command explicitly reapplies saved settings immediately.
+3. If you use another calibration utility, avoid having both programs restore the same display. The tray's **Reapply confirmed profiles** command applies saved settings immediately.
 
 ## Build and test
 

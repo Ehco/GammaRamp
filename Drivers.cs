@@ -49,6 +49,14 @@ namespace GammaRamp
         public ControlRange Saturation, Hue;
         public string Info;
 
+        // A driver restart can invalidate the session without changing the
+        // display list. Reopen it on the next read after a failed transaction.
+        public static void Release(string vendor)
+        {
+            if (vendor == "NVIDIA") Nvidia.Close();
+            if (vendor == "AMD") Amd.Close();
+        }
+
         public static Controls Read(Display d)
         {
             try

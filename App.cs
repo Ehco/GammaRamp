@@ -20,8 +20,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyCompany("GammaRamp contributors")]
 [assembly: AssemblyProduct("GammaRamp")]
 [assembly: AssemblyCopyright("© 2026 Ehco and GammaRamp contributors")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace GammaRamp
@@ -40,7 +40,7 @@ namespace GammaRamp
         readonly DispatcherTimer settle = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         readonly Forms.NotifyIcon tray;
         readonly Application application;
-        bool closing;
+        bool closing, recoveryNotice;
         string topology;
         readonly EventWaitHandle activate;
         RegisteredWaitHandle listener;
@@ -212,6 +212,7 @@ namespace GammaRamp
 
         void Status(string message, bool warning = false)
         {
+            recoveryNotice = false;
             var label = (TextBlock)window.FindName("Status");
             label.Text = message;
             label.ToolTip = message;
@@ -276,16 +277,13 @@ namespace GammaRamp
             application.Shutdown();
         }
 
-        void Schedule()
+        // Coalesce notifications and follow-up reads. Repeated driver events
+        // must not keep postponing a check that is already scheduled.
+        void RecheckSoon()
         {
-            window.Dispatcher.BeginInvoke((Action)(() =>
-            {
-                if (closing) return;
-                // A driver may broadcast a mode change after our own write.
-                // Let it settle and re-resolve the topology before reacting.
-                settle.Stop(); settle.Start();
-            }));
+            if (!closing && !settle.IsEnabled) settle.Start();
         }
+        void Schedule() => window.Dispatcher.BeginInvoke((Action)RecheckSoon);
         void DisplayChanged(object sender, EventArgs e) => Schedule();
         void PowerChanged(object sender, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Resume) Schedule(); }
         void SessionChanged(object sender, SessionSwitchEventArgs e) { if (e.Reason == SessionSwitchReason.SessionUnlock) Schedule(); }
@@ -296,14 +294,16 @@ namespace GammaRamp
         void Refresh(List<Display> current = null)
         {
             var list = current ?? Displays.List();
+            guard.ClearReading();
             topology = Signature(list);
             editor.Populate(list, editor.Display?.Key);
         }
 
-        void Recover(bool manual, List<Display> current = null)
+        void Recover(bool manual, List<Display> current = null, DateTime? readingTime = null)
         {
             if (edits.Busy || closing || Overlay) return;
             if (!manual && settings.Active.Count == 0 && !window.IsVisible && pendingRestore.Count == 0) return;
+            bool watching = settings.Guard && store.Warning == null;
             try
             {
                 var displays = current ?? Displays.List();
@@ -312,59 +312,79 @@ namespace GammaRamp
                     Amd.Close(); Nvidia.Close();
                     Refresh(displays);
                 }
-                // If a cable was pulled mid-trial, roll back on reconnect even
-                // if automatic profile recovery has been disabled.
-                foreach (var d in displays.Where(x => x.IsSafe && pendingRestore.ContainsKey(x.Key)))
-                {
-                    engine.Restore(d.Key, pendingRestore[d.Key]);
-                    pendingRestore.Remove(d.Key);
-                    Status("Reconnected display restored.");
-                }
-                if (pendingRestore.Count == 0 && !settings.Guard) recovery.Stop();
-                if (!manual && (!settings.Guard || store.Warning != null)) return;
                 int changed = 0, checkedCount = 0;
                 string error = null;
                 foreach (var d in displays)
                 {
-                    Assignment a;
-                    if (!d.IsSafe || !settings.Active.TryGetValue(d.Key, out a)) continue;
-                    if (guard.Paused(d.Key))
-                    {
-                        error = d.Model + " paused after repeated resets. Refresh to retry.";
-                        continue;
-                    }
-                    if (d.Vendor != a.Original.Vendor)
-                    {
-                        error = d.Model + " changed GPU. Review and apply again.";
-                        continue;
-                    }
+                    if (!d.IsSafe) continue;
                     try
                     {
+                        // Finish a canceled preview first, even with recovery off.
+                        // A failed rollback must not block the other monitors.
+                        Snapshot original;
+                        if (pendingRestore.TryGetValue(d.Key, out original))
+                        {
+                            engine.Restore(d.Key, original);
+                            pendingRestore.Remove(d.Key);
+                            guard.ClearReading(d.Key);
+                            Status("Reconnected display restored.");
+                        }
+                        Assignment a;
+                        if ((!manual && !watching) || !settings.Active.TryGetValue(d.Key, out a)) continue;
+                        if (guard.Paused(d.Key))
+                        {
+                            error = d.Model + " · Automatic recovery is off after a restore. Refresh to resume.";
+                            continue;
+                        }
+                        if (d.Vendor != a.Original.Vendor)
+                        {
+                            error = d.Model + " changed GPU. Review and apply again.";
+                            continue;
+                        }
                         var result = engine.Apply(d.Key, a.Profile.Values, true,
-                            manual ? (Func<Snapshot,bool>)null : actual => guard.ConfirmMismatch(d.Key,actual,DateTime.UtcNow));
+                            manual ? (Func<Snapshot,bool>)null : actual => guard.ConfirmMismatch(d.Key,actual,readingTime ?? DateTime.UtcNow));
                         if (result.Deferred)
                         {
                             error = d.Model + " · A change was detected. Waiting for a second reading.";
-                            if (!settle.IsEnabled) settle.Start();
+                            RecheckSoon();
                             continue;
                         }
-                        guard.Matched(d.Key);
-                        if (result.Limited) error = d.Model + " · Tone verified. A driver color control is unavailable.";
+                        guard.ClearReading(d.Key);
+                        if (result.Limited)
+                        {
+                            error = d.Model + " · Tone verified. A driver color control is unavailable.";
+                            Controls.Release(d.Vendor);
+                        }
                         checkedCount++;
-                        if (result.Changed) { changed++; guard.Record(d.Key, DateTime.UtcNow); }
+                        if (result.Changed)
+                        {
+                            changed++;
+                            // Some drivers accept a write, then silently reset it.
+                            if (watching) RecheckSoon();
+                        }
                     }
                     catch (Exception e)
                     {
-                        guard.Record(d.Key,DateTime.UtcNow);
-                        error = d.Model + " · " + e.Message;
+                        guard.ClearReading(d.Key);
+                        bool retry = watching || pendingRestore.ContainsKey(d.Key);
+                        if (retry) RecheckSoon();
+                        error = d.Model + (retry ? " · Retrying. " : " · ") + e.Message;
+                        Controls.Release(d.Vendor);
                     }
                 }
-                if (error != null) Status(error, true);
-                else if (manual || changed > 0)
+                if (pendingRestore.Count == 0 && !watching) recovery.Stop();
+                if (error != null) { Status(error, true); recoveryNotice = true; }
+                else if (manual || changed > 0 || (recoveryNotice && checkedCount > 0))
                     Status(checkedCount == 0 ? "No confirmed profiles on connected SDR displays." :
                         "Verified " + checkedCount + " display(s). Restored " + changed + ".");
             }
-            catch (Exception e) { Status("Display check failed. " + e.Message, true); }
+            catch (Exception e)
+            {
+                guard.ClearReading();
+                if (watching || pendingRestore.Count > 0) RecheckSoon();
+                Status("Display check failed. " + e.Message, true);
+                recoveryNotice = true;
+            }
         }
 
         bool StartsWithWindows() => string.Equals(readStartup(), StartupCommand, StringComparison.OrdinalIgnoreCase);
@@ -388,8 +408,8 @@ namespace GammaRamp
                 try
                 {
                     SetStartup(enable);
-                    Status(enable ? "Saved monitor settings will be restored at Windows sign-in." :
-                        "Start at sign-in is off. Saved profiles stay on this PC.");
+                    Status(enable ? "GammaRamp will start in the tray and restore your settings at sign-in." :
+                        "Start with Windows is off. Saved profiles stay on this PC.");
                 }
                 catch (Exception ex)
                 {
@@ -442,7 +462,7 @@ namespace GammaRamp
                 if (start != oldStart) SetStartup(oldStart);
                 throw;
             }
-            guard.Reset();
+            guard.ClearReading();
             if (settings.Guard || pendingRestore.Count > 0) recovery.Start(); else recovery.Stop();
             Dismiss();
             Status("Preferences saved." + (start ? " GammaRamp will start in the tray at sign-in." : ""));

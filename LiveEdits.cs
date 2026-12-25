@@ -150,7 +150,7 @@ namespace GammaRamp
             return step;
         }
 
-        public Step Undo(string key)
+        public Step Undo(string key, Action<string> onSaveFailure = null)
         {
             if (!CanUndo(key)) return null;
             if (Busy) return Cancel(true);
@@ -159,7 +159,8 @@ namespace GammaRamp
             engine.Restore(key, step.Before);
             // If writing settings fails, leave the screen at the restored
             // values. The controller pauses any automatic retries for this key.
-            Persist(key, step.Previous);
+            try { Persist(key, step.Previous); }
+            catch { onSaveFailure?.Invoke(key); throw; }
             history.Past.RemoveAt(history.Past.Count-1);
             Push(history.Future,step);
             return step;

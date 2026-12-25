@@ -44,8 +44,8 @@ namespace GammaRamp
             var brightness = (Slider)((Grid)rows.Children[0]).Children[1];
             var signIn = ui.Find<CheckBox>("SignIn");
             var keep = ui.Find<Button>("Keep");
-            check(signIn.IsChecked == false && signIn.Visibility == Visibility.Visible && keep.Visibility == Visibility.Collapsed,
-                "ordinary editing shows optional sign-in and no confirmation button");
+            check(signIn.IsChecked == false && signIn.Visibility == Visibility.Visible && keep.Visibility == Visibility.Collapsed &&
+                (string)signIn.Content == "Start with Windows", "Start with Windows is visible and opt-in during ordinary editing");
             signIn.IsChecked = true;
             signIn.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             check(registration == "\"" + Assembly.GetExecutingAssembly().Location + "\" --tray" &&
@@ -106,6 +106,100 @@ namespace GammaRamp
             app.recovery.Stop();
             app.settle.Stop();
             ui.Paint();
+        }
+
+        internal static void CheckRecovery(Store temporary, Action<bool,string> check)
+        {
+            var a = new Tests.Fake { Ignore = true };
+            var b = new Tests.Fake();
+            bool offline = false;
+            var engine = new Engine(key => {
+                if (key == "A" && offline) throw new InvalidOperationException("Driver restarting");
+                return (key == "A" ? a : b).Read("A");
+            });
+            var app = new App(engine,temporary,() => null,_ => {});
+            var connected = new List<Display> {
+                new Display { Key = "A", Model = "First", Device = "1", Vendor = "AMD" },
+                new Display { Key = "B", Model = "Second", Device = "2", Vendor = "AMD" }
+            };
+            app.topology = Signature(connected);
+            app.settings.Guard = true;
+            app.settings.Active.Clear();
+            foreach (var d in connected)
+                app.settings.Active[d.Key] = new Assignment { Original = engine.Inspect(d.Key).State, Profile = Tests.Setting(125) };
+            app.editor.Populate(connected,null,engine.Inspect("A").Controls);
+            var target = Tests.Setting(125).Values.Ramp();
+            var now = DateTime.UtcNow;
+            Action tick = () => {
+                now = now.AddSeconds(3);
+                app.settle.Stop(); // Simulate the one-shot timer firing.
+                app.Recover(false,connected,now);
+            };
+            tick();
+            check(a.Writes == 0 && b.Writes == 0 && app.settle.IsEnabled, "recovery waits for a stable mismatch");
+            for (int i = 0; i < 7; ++i) tick();
+            check(a.Writes == 4 && b.Writes == 1 && b.Lut.SequenceEqual(target) && app.settle.IsEnabled,
+                "a driver ignoring four corrections keeps getting retries without rewriting a matching display");
+            a.Ignore = false;
+            tick(); tick();
+            check(a.Writes == 5 && a.Lut.SequenceEqual(target) && app.settle.IsEnabled,
+                "recovery succeeds when the driver returns and schedules a follow-up read");
+            for (int i = 0; i < 12; ++i)
+            {
+                a.Lut = new Tune().Ramp();
+                tick(); tick();
+            }
+            check(a.Writes == 17 && a.Lut.SequenceEqual(target), "repeated resets never exhaust automatic recovery");
+            tick(); tick();
+            check(a.Writes == 17 && b.Writes == 1 && !app.settle.IsEnabled,
+                "verified values end fast retries without redundant writes");
+
+            // Lose the driver halfway through a preview. Its rollback has
+            // priority over the saved profile and belongs only to display A.
+            var rows = app.editor.Find<Panel>("ToneRows");
+            var gamma = (Slider)((Grid)rows.Children[2]).Children[1];
+            gamma.Value = 180;
+            app.PumpLive();
+            offline = true;
+            app.CancelLive(false);
+            b.Lut = new Tune().Ramp();
+            tick(); tick();
+            check(app.pendingRestore.ContainsKey("A") && app.settle.IsEnabled && b.Lut.SequenceEqual(target),
+                "an offline display with a pending rollback does not block a second display");
+            offline = false;
+            tick();
+            check(!app.pendingRestore.ContainsKey("A") && a.Lut.SequenceEqual(target) && gamma.Value == 125,
+                "after reconnect the canceled preview is rolled back on screen and in the editor");
+
+            offline = true;
+            gamma.Value = 150;
+            app.PumpLive();
+            a.Lut = new Tune().Ramp();
+            tick(); tick(); tick();
+            check(!app.edits.Busy && !app.guard.Paused("A") && app.settle.IsEnabled,
+                "a failed live edit and repeated read errors keep recovery enabled");
+            offline = false;
+            tick(); tick();
+            check(a.Lut.SequenceEqual(target) && gamma.Value == 125 && app.settings.Active["A"].Profile.Values.RGB[0].Gamma == 125,
+                "when the driver is back only the last confirmed values are reapplied");
+
+            int before = a.Writes;
+            a.Lut = new Tune().Ramp();
+            connected[0].Block = "HDR";
+            app.topology = Signature(connected);
+            tick(); tick();
+            connected[0].Block = null;
+            connected[0].Vendor = "NVIDIA";
+            app.topology = Signature(connected);
+            tick(); tick();
+            check(a.Writes == before, "persistent recovery respects HDR and a changed GPU");
+            connected[0].Vendor = "AMD";
+            app.topology = Signature(connected);
+            tick();
+            app.settings.Guard = false;
+            tick(); tick();
+            check(a.Writes == before && !app.settle.IsEnabled, "turning recovery off cancels a queued correction");
+            app.recovery.Stop(); app.settle.Stop();
         }
     }
 
@@ -187,7 +281,7 @@ namespace GammaRamp
             throw new Exception("Expected failure: " + description);
         }
 
-        sealed class Fake
+        internal sealed class Fake
         {
             public ushort[] Lut = new Tune().Ramp();
             public int Sat = 100, Hue = 0, Writes;
@@ -207,7 +301,7 @@ namespace GammaRamp
             }
         }
 
-        static Named Setting(int gamma, string label = "Custom")
+        internal static Named Setting(int gamma, string label = "Custom")
         {
             var setting = new Named { Name = label, Values = new Tune() };
             foreach (var channel in setting.Values.RGB) channel.Gamma = gamma;
@@ -282,13 +376,23 @@ namespace GammaRamp
             Check(delayed.Deferred && before == a.Writes, "different second reading restarts the stability check");
             var corrected = fake.Apply("A",target,true,s => guard.ConfirmMismatch("A",s,now.AddSeconds(6)));
             Check(corrected.Changed && a.Writes == before+1 && a.Sat == 100, "two matching readings permit one correction");
-            guard.Record("A",now.AddSeconds(6)); guard.Record("A",now.AddSeconds(28));
-            Check(guard.Paused("A") && !guard.Paused("B"), "two recent corrections pause recovery, preventing repeated flicker");
+            guard.ClearReading("A");
+            Check(!guard.ConfirmMismatch("A",corrected.Before,now.AddSeconds(7)), "a new mismatch requires fresh confirmation");
             var other = new Fake();
             other.Lut = Setting(120).Values.Ramp();
             var calibrated = new LiveEdits(new Engine(other.Read),new Settings(),s => s.Validate());
             calibrated.Queue("A",1,neutral,first); calibrated.Confirm(false); calibrated.Undo("A");
             Check(other.Lut.SequenceEqual(Setting(120).Values.Ramp()), "undo restores the exact starting calibration");
+
+            bool writable = true;
+            var undoTest = new LiveEdits(new Engine(other.Read),new Settings(),s => {
+                if (!writable) throw new IOException("Simulated full disk");
+            });
+            undoTest.Queue("A",1,neutral,first); undoTest.Confirm(false);
+            writable = false;
+            Fails(() => undoTest.Undo("A",guard.Pause), "failed save after undo is reported");
+            Check(guard.Paused("A") && other.Lut.SequenceEqual(Setting(120).Values.Ramp()),
+                "recovery cannot undo an explicit restore if saving failed");
         }
 
         static void Test()
@@ -364,8 +468,9 @@ namespace GammaRamp
                 "lost driver support still permits gamma recovery without changing the profile");
             Fails(() => engine.Apply("B",t), "unplugged display cannot redirect a write");
             var guard = new Guard();
-            for (int i = 0; i < 3; i++) guard.Record("A", DateTime.UtcNow.AddSeconds(i*20));
-            Check(guard.Paused("A") && !guard.Paused("B"), "recurring conflicts pause the affected display");
+            guard.Pause("A");
+            guard.ClearReading();
+            Check(guard.Paused("A") && !guard.Paused("B"), "an explicit restore blocks reapplication only on its own display");
             guard.Reset();
             Check(!guard.Paused("A"), "manual reset resumes protection");
 
@@ -402,6 +507,7 @@ namespace GammaRamp
             LiveTests();
             var testStore = new Store(dir);
             App.CheckEditor(new Engine(new Fake().Read),new Engine(new Fake().Read),testStore,Check);
+            App.CheckRecovery(testStore,Check);
             foreach (var path in Directory.GetFiles(dir)) File.Delete(path);
             Directory.Delete(dir);
             Console.WriteLine(passed + " checks passed. No display writes.");

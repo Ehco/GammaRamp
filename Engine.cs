@@ -176,15 +176,14 @@ namespace GammaRamp
         }
     }
 
-    // A persistent conflict with a game or another calibration service must
-    // not turn into an unbounded write loop. Manual retry clears the pause.
+    // Recheck each mismatch before writing, however often the driver resets.
+    // Only a user-requested restore can suspend a saved assignment.
     internal sealed class Guard
     {
-        readonly Dictionary<string,Queue<DateTime>> attempts = new Dictionary<string,Queue<DateTime>>();
         readonly Dictionary<string,Snapshot> first = new Dictionary<string,Snapshot>();
         readonly Dictionary<string,DateTime> since = new Dictionary<string,DateTime>();
         readonly HashSet<string> suspended = new HashSet<string>();
-        public bool Paused(string key) => suspended.Contains(key) || attempts.ContainsKey(key) && attempts[key].Count >= 2;
+        public bool Paused(string key) => suspended.Contains(key);
         public void Pause(string key) { if (key != null) suspended.Add(key); }
 
         public bool ConfirmMismatch(string key, Snapshot current, DateTime now)
@@ -201,19 +200,16 @@ namespace GammaRamp
             return false;
         }
 
-        public void Matched(string key) { first.Remove(key); since.Remove(key); }
-        public void Record(string key, DateTime now)
+        public void ClearReading(string key = null)
         {
-            Matched(key);
-            if (!attempts.ContainsKey(key)) attempts[key] = new Queue<DateTime>();
-            var q = attempts[key];
-            while (q.Count > 0 && (now - q.Peek()).TotalSeconds > 90) q.Dequeue();
-            q.Enqueue(now);
+            if (key == null) { first.Clear(); since.Clear(); }
+            else { first.Remove(key); since.Remove(key); }
         }
         public void Reset(string key = null)
         {
-            if (key == null) { attempts.Clear(); first.Clear(); since.Clear(); suspended.Clear(); }
-            else { attempts.Remove(key); Matched(key); suspended.Remove(key); }
+            ClearReading(key);
+            if (key == null) suspended.Clear();
+            else suspended.Remove(key);
         }
     }
 }
